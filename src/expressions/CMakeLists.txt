@@ -22,7 +22,10 @@ set_target_properties(quickjs_lib PROPERTIES
 
 # Suppress warnings in vendored C code
 if(MSVC)
-    target_compile_options(quickjs_lib PRIVATE /W0)
+    # /Oi- : do not substitute CRT math functions (fabs, floor, sqrt, ...) with
+    # intrinsics -- quickjs takes their address in static const initializers,
+    # which MSVC only allows for real (non-intrinsic) function symbols.
+    target_compile_options(quickjs_lib PRIVATE /W0 /experimental:c11atomics /Oi-)
 else()
     target_compile_options(quickjs_lib PRIVATE -w)
 endif()

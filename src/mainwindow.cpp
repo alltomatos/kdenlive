@@ -6,6 +6,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "mainwindow.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -63,6 +66,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "dialogs/markerdialog.h"
 #include "dialogs/textbasededit.h"
 #include "dialogs/timeremap.h"
+#include "effects/effectsrepository.hpp"
 #include "filefilter.h"
 #include "lib/localeHandling.h"
 #include "mltconnection.h"
@@ -79,7 +83,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "project/dialogs/guideslist.h"
 #include "project/dialogs/projectsettings.h"
 #include "project/dialogs/temporarydata.h"
+#include "project/notesplugin.h"
 #include "project/projectmanager.h"
+#include "renderpresets/renderpresetmodel.hpp"
+#include "renderpresets/renderpresetrepository.hpp"
 #include "scopes/scopemanager.h"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
@@ -89,7 +96,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "titler/titlewidget.h"
 #include "transitions/transitionlist/view/transitionlistwidget.hpp"
 #include "transitions/transitionsrepository.hpp"
-#include "effects/effectsrepository.hpp"
 #include "utils/thememanager.h"
 #include "widgets/progressbutton.h"
 #include <config-kdenlive.h>
@@ -2727,8 +2733,12 @@ bool MainWindow::scriptRenderWithParams(const QString &outputFile, const QString
 
 QStringList MainWindow::scriptGetRenderPresets()
 {
-    // TODO: implement when RenderPresetRepository API is public
-    return {};
+    QStringList result;
+    const QVector<QString> presets = RenderPresetRepository::get()->getAllPresets();
+    for (const QString &name : presets) {
+        result << name;
+    }
+    return result;
 }
 
 QVariantList MainWindow::scriptGetRenderJobs()
@@ -2742,6 +2752,21 @@ bool MainWindow::scriptAbortRenderJob(const QString &outputPath)
     if (outputPath.isEmpty()) return false;
     Q_EMIT abortRenderJob(outputPath);
     return true;
+}
+
+QString MainWindow::scriptCreateRenderPreset(const QString &name, const QString &groupId, const QString &params, const QString &extension,
+                                             const QString &vBitrate, const QString &vQuality, const QString &aBitrate, const QString &aQuality)
+{
+    if (name.isEmpty() || params.isEmpty()) return QString();
+    std::unique_ptr<RenderPresetModel> preset(
+        new RenderPresetModel(name, groupId, params, extension, vBitrate, vQuality, QString(), aBitrate, aQuality, QString(), true));
+    return RenderPresetRepository::get()->savePreset(preset.get());
+}
+
+bool MainWindow::scriptDeleteRenderPreset(const QString &name)
+{
+    if (name.isEmpty() || !RenderPresetRepository::get()->presetExists(name)) return false;
+    return RenderPresetRepository::get()->deletePreset(name);
 }
 
 // ── Scripting API Implementation (D-Bus: org.kde.kdenlive.scripting) ────────
@@ -2889,6 +2914,22 @@ bool MainWindow::scriptSetProjectProfile(int width, int height, int fpsNum, int 
     return true;
 }
 
+QString MainWindow::scriptCreateProjectProfile(const QString &description, int width, int height, int fpsNum, int fpsDen, int sampleAspectNum,
+                                               int sampleAspectDen, int colorspace, bool progressive)
+{
+    if (width <= 0 || height <= 0 || fpsNum <= 0 || fpsDen <= 0 || sampleAspectNum <= 0 || sampleAspectDen <= 0) return QString();
+
+    std::unique_ptr<ProfileParam> newProfile(
+        new ProfileParam(width, height, fpsNum, fpsDen, width, height, sampleAspectNum, sampleAspectDen, colorspace, progressive));
+    newProfile->m_description = description.isEmpty() ? QStringLiteral("%1x%2 %3/%4fps").arg(width).arg(height).arg(fpsNum).arg(fpsDen) : description;
+
+    QString matchingPath = ProfileRepository::get()->findMatchingProfile(newProfile.get());
+    if (matchingPath.isEmpty()) {
+        matchingPath = ProfileRepository::get()->saveProfile(newProfile.get());
+    }
+    return matchingPath;
+}
+
 // ── Copy/Cut/Paste ───────────────────────────────────────────────────────
 
 int MainWindow::scriptCopyClips()
@@ -3016,6 +3057,52 @@ bool MainWindow::scriptSetProjectColorSpace(const QString &colorSpace)
     if (!pCore->currentDoc()) return false;
     pCore->currentDoc()->setDocumentProperty(QStringLiteral("color_space"), colorSpace);
     return true;
+}
+
+// ── Project Notes ────────────────────────────────────────────────────────
+
+QString MainWindow::scriptGetProjectNotes()
+{
+    if (!pCore->projectManager() || !pCore->currentDoc()) return QString();
+    return pCore->projectManager()->documentNotes();
+}
+
+bool MainWindow::scriptSetProjectNotes(const QString &text)
+{
+    if (!pCore->projectManager() || !pCore->currentDoc()) return false;
+    // Appends the given text as a new note (Kdenlive has no "replace all" API for notes).
+    pCore->projectManager()->slotAddTextNote(text);
+    return true;
+}
+
+// ── Project Backups ──────────────────────────────────────────────────────
+
+QStringList MainWindow::scriptListBackups()
+{
+    QStringList result;
+    if (!pCore->currentDoc()) return result;
+
+    QDir tempDir(pCore->currentDoc()->projectTempFolder());
+    if (!tempDir.exists()) return result;
+
+    QString base = pCore->currentDoc()->url().fileName().section(QLatin1Char('.'), 0, -2);
+    if (base.isEmpty()) return result;
+
+    // Backup files are named <projectname>-<documentid>-YYYY-MM-DD-HH-MM.kdenlive
+    const QStringList filters = {base + QStringLiteral("-*.kdenlive")};
+    const QFileInfoList entries = tempDir.entryInfoList(filters, QDir::Files, QDir::Time);
+    for (const QFileInfo &fi : entries) {
+        result << fi.absoluteFilePath();
+    }
+    return result;
+}
+
+bool MainWindow::scriptRestoreBackup(const QString &backupPath)
+{
+    if (backupPath.isEmpty() || !QFile::exists(backupPath)) return false;
+    if (!pCore->projectManager()) return false;
+    pCore->projectManager()->doOpenFile(QUrl::fromLocalFile(backupPath), nullptr, true);
+    return pCore->currentDoc() != nullptr;
 }
 
 int MainWindow::scriptGetProjectAudioSampleRate()
@@ -3888,6 +3975,68 @@ QString MainWindow::scriptGetClipEffects(int clipId)
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return QString();
     return stack->effectNames();
+}
+
+bool MainWindow::scriptAddTrackEffect(int trackId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues)
+{
+    auto timeline = getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isTrack(trackId)) return false;
+
+    QMap<QString, QString> params;
+    int count = qMin(paramKeys.size(), paramValues.size());
+    for (int i = 0; i < count; ++i) {
+        params.insert(paramKeys.at(i), paramValues.at(i));
+    }
+
+    auto stack = timeline->model()->getTrackEffectStackModel(trackId);
+    if (!stack) return false;
+    return stack->appendEffect(effectId, false, params);
+}
+
+bool MainWindow::scriptRemoveTrackEffect(int trackId, const QString &effectId)
+{
+    auto timeline = getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isTrack(trackId)) return false;
+
+    auto stack = timeline->model()->getTrackEffectStackModel(trackId);
+    if (!stack || !stack->hasFilter(effectId)) return false;
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    QString effectName;
+    stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
+    return !effectName.isEmpty();
+}
+
+bool MainWindow::scriptAddMasterEffect(const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues)
+{
+    auto timeline = getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+
+    QMap<QString, QString> params;
+    int count = qMin(paramKeys.size(), paramValues.size());
+    for (int i = 0; i < count; ++i) {
+        params.insert(paramKeys.at(i), paramValues.at(i));
+    }
+
+    auto stack = timeline->model()->getMasterEffectStackModel();
+    if (!stack) return false;
+    return stack->appendEffect(effectId, false, params);
+}
+
+bool MainWindow::scriptRemoveMasterEffect(const QString &effectId)
+{
+    auto timeline = getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+
+    auto stack = timeline->model()->getMasterEffectStackModel();
+    if (!stack || !stack->hasFilter(effectId)) return false;
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    QString effectName;
+    stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
+    return !effectName.isEmpty();
 }
 
 bool MainWindow::scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue)
@@ -5844,671 +5993,6 @@ bool MainWindow::scriptRebuildClipProxy(const QString &binId)
     QList<std::shared_ptr<ProjectClip>> clipList{clip};
     pCore->currentDoc()->slotProxyCurrentItem(true, clipList, true);
     return true;
-}
-
-// ── Scripting API Implementation (D-Bus: org.kde.kdenlive.scripting) ────────
-
-// ── Project Management ─────────────────────────────────────────────────────
-
-QString MainWindow::scriptNewProject(const QString &name)
-{
-    Q_UNUSED(name)
-    // Kdenlive creates "untitled" projects; we trigger new file and return the name
-    pCore->projectManager()->newFile(false);
-    if (pCore->currentDoc()) {
-        return pCore->currentDoc()->url().fileName();
-    }
-    return QString();
-}
-
-bool MainWindow::scriptOpenProject(const QString &filePath)
-{
-    if (filePath.isEmpty()) return false;
-    pCore->projectManager()->openFile(QUrl::fromLocalFile(filePath));
-    return pCore->currentDoc() != nullptr;
-}
-
-bool MainWindow::scriptSaveProject()
-{
-    if (!pCore->currentDoc()) return false;
-    pCore->projectManager()->saveFile();
-    return true;
-}
-
-bool MainWindow::scriptSaveProjectAs(const QString &filePath)
-{
-    if (!pCore->currentDoc() || filePath.isEmpty()) return false;
-    pCore->projectManager()->saveFileAs(filePath);
-    return true;
-}
-
-QString MainWindow::scriptGetProjectName()
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->url().fileName();
-}
-
-QString MainWindow::scriptGetProjectPath()
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->url().toLocalFile();
-}
-
-double MainWindow::scriptGetProjectFps()
-{
-    return pCore->getCurrentFps();
-}
-
-int MainWindow::scriptGetProjectResolutionWidth()
-{
-    if (!pCore->currentDoc()) return 0;
-    return pCore->currentDoc()->width();
-}
-
-int MainWindow::scriptGetProjectResolutionHeight()
-{
-    if (!pCore->currentDoc()) return 0;
-    return pCore->currentDoc()->height();
-}
-
-QString MainWindow::scriptGetProjectProperty(const QString &key)
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->getDocumentProperty(key);
-}
-
-bool MainWindow::scriptSetProjectProperty(const QString &key, const QString &value)
-{
-    if (!pCore->currentDoc()) return false;
-    pCore->currentDoc()->setDocumentProperty(key, value);
-    return true;
-}
-
-// ── Media Pool (Bin) ───────────────────────────────────────────────────────
-
-QStringList MainWindow::scriptImportMedia(const QStringList &filePaths, const QString &folderId)
-{
-    QStringList binIds;
-    if (!pCore->currentDoc()) return binIds;
-
-    auto model = pCore->projectItemModel();
-    QString folder = folderId;
-    if (folder == QStringLiteral("-1")) {
-        folder = model->getRootFolder()->clipId();
-    }
-
-    for (const QString &path : filePaths) {
-        // Check if clip already exists in bin
-        QStringList existing = model->getClipByUrl(QFileInfo(path));
-        if (!existing.isEmpty()) {
-            binIds.append(existing.first());
-            continue;
-        }
-        // Import new clip
-        ClipCreator::createClipFromFile(path, folder, model);
-        // Retrieve the newly created bin ID
-        QStringList newIds = model->getClipByUrl(QFileInfo(path));
-        if (!newIds.isEmpty()) {
-            binIds.append(newIds.first());
-        }
-    }
-    return binIds;
-}
-
-QString MainWindow::scriptCreateFolder(const QString &name, const QString &parentId)
-{
-    if (!pCore->currentDoc()) return QString();
-
-    auto model = pCore->projectItemModel();
-    QString parent = parentId;
-    if (parent == QStringLiteral("-1")) {
-        parent = model->getRootFolder()->clipId();
-    }
-
-    QString newId;
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    if (model->requestAddFolder(newId, name, parent, undo, redo)) {
-        pCore->pushUndo(undo, redo, i18n("Create folder"));
-        return newId;
-    }
-    return QString();
-}
-
-QStringList MainWindow::scriptGetAllClipIds()
-{
-    QStringList result;
-    if (!pCore->currentDoc()) return result;
-
-    auto model = pCore->projectItemModel();
-    std::vector<QString> ids = model->getAllClipIds();
-    for (const QString &id : ids) {
-        result.append(id);
-    }
-    return result;
-}
-
-QStringList MainWindow::scriptGetFolderClipIds(const QString &folderId)
-{
-    QStringList result;
-    if (!pCore->currentDoc()) return result;
-
-    auto model = pCore->projectItemModel();
-    // Get folder and iterate its children
-    auto folder = model->getFolderByBinId(folderId);
-    if (!folder) return result;
-
-    int count = folder->childCount();
-    for (int i = 0; i < count; i++) {
-        auto child = std::static_pointer_cast<AbstractProjectItem>(folder->child(i));
-        if (child && child->itemType() == AbstractProjectItem::ClipItem) {
-            result.append(child->clipId());
-        }
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetClipProperties(const QString &binId)
-{
-    QVariantMap props;
-    if (!pCore->currentDoc()) return props;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return props;
-
-    props[QStringLiteral("name")] = clip->clipName();
-    props[QStringLiteral("duration")] = clip->frameDuration();
-    props[QStringLiteral("type")] = static_cast<int>(clip->clipType());
-    props[QStringLiteral("url")] = clip->clipUrl();
-    props[QStringLiteral("id")] = binId;
-    return props;
-}
-
-bool MainWindow::scriptDeleteBinClip(const QString &binId)
-{
-    if (!pCore->currentDoc()) return false;
-
-    auto model = pCore->projectItemModel();
-    auto clip = model->getClipByBinID(binId);
-    if (!clip) return false;
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool result = model->requestBinClipDeletion(clip, undo, redo);
-    if (result) {
-        pCore->pushUndo(undo, redo, i18n("Delete clip"));
-    }
-    return result;
-}
-
-QString MainWindow::scriptCreateTitleClip(const QString &titleXml, int durationFrames, const QString &clipName, const QString &parentFolderId)
-{
-    if (!pCore->currentDoc()) return QStringLiteral("-1");
-    auto model = pCore->projectItemModel();
-    QString folder = parentFolderId;
-    if (folder == QStringLiteral("-1")) folder = model->getRootFolder()->clipId();
-
-    std::unordered_map<QString, QString> properties;
-    properties[QStringLiteral("xmldata")] = titleXml;
-
-    return ClipCreator::createTitleClip(properties, durationFrames, clipName.isEmpty() ? i18n("Title clip") : clipName, folder, model);
-}
-
-// ── Timeline ───────────────────────────────────────────────────────────────
-
-int MainWindow::scriptGetTrackCount(const QString &trackType)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return 0;
-
-    QPair<int, int> counts = timeline->model()->getAVtracksCount();
-    if (trackType == QStringLiteral("audio")) {
-        return counts.second;
-    }
-    return counts.first; // video
-}
-
-QVariantMap MainWindow::scriptGetTrackInfo(int trackIndex)
-{
-    QVariantMap info;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return info;
-
-    auto model = timeline->model();
-    QList<int> trackIds = model->getTracksIds(false); // video
-    QList<int> audioIds = model->getTracksIds(true);  // audio
-    QList<int> allIds;
-    allIds.append(trackIds);
-    allIds.append(audioIds);
-
-    if (trackIndex < 0 || trackIndex >= allIds.size()) return info;
-
-    int trackId = allIds.at(trackIndex);
-    info[QStringLiteral("id")] = trackId;
-    info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-    info[QStringLiteral("audio")] = model->isAudioTrack(trackId);
-    info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-    return info;
-}
-
-QVariantList MainWindow::scriptGetAllTracksInfo()
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-    QList<int> videoIds = model->getTracksIds(false);
-    QList<int> audioIds = model->getTracksIds(true);
-
-    for (int trackId : videoIds) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = trackId;
-        info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-        info[QStringLiteral("audio")] = false;
-        info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-        result.append(info);
-    }
-    for (int trackId : audioIds) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = trackId;
-        info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-        info[QStringLiteral("audio")] = true;
-        info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-        result.append(info);
-    }
-    return result;
-}
-
-int MainWindow::scriptAddTrack(const QString &name, bool audioTrack)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newId = -1;
-    int pos = timeline->model()->getTracksCount();
-    bool success = timeline->model()->requestTrackInsertion(pos, newId, name, audioTrack);
-    return success ? newId : -1;
-}
-
-int MainWindow::scriptInsertClip(const QString &binClipId, int trackId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newClipId = -1;
-    bool success = timeline->model()->requestClipInsertion(binClipId, trackId, position, newClipId,
-                                                           true, // logUndo
-                                                           true, // refreshView
-                                                           false // useTargets
-    );
-    return success ? newClipId : -1;
-}
-
-QVariantList MainWindow::scriptInsertClipsSequentially(const QStringList &binClipIds, int trackId, int startPosition)
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    int position = startPosition;
-    for (const QString &binId : binClipIds) {
-        int newClipId = -1;
-        bool success = timeline->model()->requestClipInsertion(binId, trackId, position, newClipId, true, true, false);
-        if (success && newClipId >= 0) {
-            result.append(newClipId);
-            // Advance position by the clip's duration
-            int duration = timeline->model()->getClipPlaytime(newClipId);
-            position += duration;
-        } else {
-            result.append(-1);
-        }
-    }
-    return result;
-}
-
-bool MainWindow::scriptMoveClip(int clipId, int trackId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestClipMove(clipId, trackId, position,
-                                              true,  // moveMirrorTracks
-                                              true,  // updateView
-                                              true); // logUndo
-}
-
-int MainWindow::scriptResizeClip(int clipId, int newDuration, bool fromRight)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    return timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
-}
-
-bool MainWindow::scriptDeleteTimelineClip(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestItemDeletion(clipId, true);
-}
-
-QVariantList MainWindow::scriptGetClipsOnTrack(int trackId)
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-    // Get all clips in range [0, max) on this track
-    std::unordered_set<int> clipIds = model->getItemsInRange(trackId, 0, -1, false);
-    for (int cid : clipIds) {
-        if (!model->isClip(cid)) continue;
-        QVariantMap info;
-        info[QStringLiteral("id")] = cid;
-        info[QStringLiteral("position")] = model->getClipPosition(cid);
-        info[QStringLiteral("duration")] = model->getClipPlaytime(cid);
-        info[QStringLiteral("trackId")] = model->getClipTrackId(cid);
-        info[QStringLiteral("in")] = model->getClipIn(cid);
-        info[QStringLiteral("name")] = model->getClipBinId(cid);
-        result.append(info);
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetTimelineClipInfo(int clipId)
-{
-    QVariantMap info;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return info;
-
-    auto model = timeline->model();
-    if (!model->isClip(clipId)) return info;
-
-    info[QStringLiteral("id")] = clipId;
-    info[QStringLiteral("position")] = model->getClipPosition(clipId);
-    info[QStringLiteral("duration")] = model->getClipPlaytime(clipId);
-    info[QStringLiteral("trackId")] = model->getClipTrackId(clipId);
-    info[QStringLiteral("in")] = model->getClipIn(clipId);
-    info[QStringLiteral("binId")] = model->getClipBinId(clipId);
-    return info;
-}
-
-bool MainWindow::scriptCutClip(int clipId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return TimelineFunctions::requestClipCut(timeline->model(), clipId, position);
-}
-
-// ── Transitions & Mixes ───────────────────────────────────────────────────
-
-bool MainWindow::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
-{
-    Q_UNUSED(clipIdA)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    // Use the mix request — Kdenlive creates same-track mixes via the second clip
-    int trackId = timeline->model()->getClipTrackId(clipIdB);
-    int posB = timeline->model()->getClipPosition(clipIdB);
-    std::pair<int, int> clipIds = {clipIdA, clipIdB};
-    std::pair<int, int> mixDurations = {durationFrames / 2, durationFrames - durationFrames / 2};
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool success = timeline->model()->requestClipMix(QStringLiteral("luma"), clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
-    if (success) {
-        pCore->pushUndo(undo, redo, i18n("Add mix"));
-    }
-    return success;
-}
-
-int MainWindow::scriptAddComposition(const QString &transitionId, int trackId, int position, int duration)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newId = -1;
-    bool success = timeline->model()->requestCompositionInsertion(transitionId, trackId, position, duration, nullptr, newId, true);
-    return success ? newId : -1;
-}
-
-bool MainWindow::scriptRemoveMix(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestItemDeletion(clipId, true);
-}
-
-// ── Effects ───────────────────────────────────────────────────────────────
-
-bool MainWindow::scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    QMap<QString, QString> params;
-    int count = qMin(paramKeys.size(), paramValues.size());
-    for (int i = 0; i < count; ++i) {
-        params.insert(paramKeys.at(i), paramValues.at(i));
-    }
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    return stack->appendEffect(effectId, false, params);
-}
-
-bool MainWindow::scriptRemoveClipEffect(int clipId, const QString &effectId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack || !stack->hasFilter(effectId)) return false;
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    QString effectName;
-    stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
-    return !effectName.isEmpty();
-}
-
-QString MainWindow::scriptGetClipEffects(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isClip(clipId)) return QString();
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return QString();
-    return stack->effectNames();
-}
-
-// ── Speed ─────────────────────────────────────────────────────────────────
-
-bool MainWindow::scriptSetClipSpeed(int clipId, double speed, bool pitchCompensate)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-    // speed is percentage: 100=normal, 50=half, 200=double
-    return timeline->model()->requestClipTimeWarp(clipId, speed, pitchCompensate, true);
-}
-
-// ── Markers & Guides ──────────────────────────────────────────────────────
-
-bool MainWindow::scriptAddGuide(int frame, const QString &comment, int category)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return guideModel->addMarker(pos, comment, category);
-}
-
-QVariantList MainWindow::scriptGetGuides()
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return result;
-
-    double fps = pCore->getCurrentFps();
-    // MarkerListModel stores markers sorted by GenTime
-    QList<CommentedTime> markers = guideModel->getAllMarkers();
-    for (const CommentedTime &marker : markers) {
-        QVariantMap m;
-        m[QStringLiteral("frame")] = marker.time().frames(fps);
-        m[QStringLiteral("comment")] = marker.comment();
-        m[QStringLiteral("category")] = marker.markerType();
-        result.append(m);
-    }
-    return result;
-}
-
-bool MainWindow::scriptDeleteGuide(int frame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return guideModel->removeMarker(pos);
-}
-
-bool MainWindow::scriptDeleteGuidesByCategory(int category)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    QList<CommentedTime> markers = guideModel->getAllMarkers();
-    bool anyDeleted = false;
-    for (const CommentedTime &marker : markers) {
-        if (marker.markerType() == category) {
-            if (guideModel->removeMarker(marker.time())) {
-                anyDeleted = true;
-            }
-        }
-    }
-    return anyDeleted;
-}
-
-// ── Playback & Monitor ────────────────────────────────────────────────────
-
-void MainWindow::scriptSeek(int frame)
-{
-    if (m_projectMonitor) {
-        m_projectMonitor->slotSeek(frame);
-    }
-}
-
-int MainWindow::scriptGetPosition()
-{
-    if (m_projectMonitor) {
-        return m_projectMonitor->position();
-    }
-    return -1;
-}
-
-void MainWindow::scriptPlay()
-{
-    if (pCore->monitorManager()) {
-        pCore->monitorManager()->slotPlay();
-    }
-}
-
-void MainWindow::scriptPause()
-{
-    if (pCore->monitorManager()) {
-        pCore->monitorManager()->slotPause();
-    }
-}
-
-QVariantList MainWindow::scriptDetectScenes(const QString &binClipId, double threshold, int minDuration)
-{
-    QVariantList result;
-
-    // 1. Get clip from bin by ID
-    auto clip = pCore->projectItemModel()->getClipByBinID(binClipId);
-    if (!clip) {
-        qWarning() << "scriptDetectScenes: clip not found:" << binClipId;
-        return result;
-    }
-
-    // 2. Get source file path
-    QString sourceUrl = clip->url();
-    if (sourceUrl.isEmpty()) {
-        qWarning() << "scriptDetectScenes: clip has no source URL";
-        return result;
-    }
-
-    // 3. Build FFmpeg command (from SceneSplitTask logic)
-    QString ffmpegPath = KdenliveSettings::ffmpegpath();
-    QStringList args;
-    args << QStringLiteral("-y") << QStringLiteral("-loglevel") << QStringLiteral("info") << QStringLiteral("-i") << sourceUrl << QStringLiteral("-filter:v")
-         << QStringLiteral("select='gt(scene,%1)',showinfo").arg(threshold) << QStringLiteral("-vsync") << QStringLiteral("vfr") << QStringLiteral("-f")
-         << QStringLiteral("null") << QStringLiteral("-");
-
-    // 4. Run FFmpeg synchronously
-    QProcess process;
-    process.start(ffmpegPath, args);
-    process.waitForFinished(-1);
-
-    // 5. Parse output for scene-change timestamps
-    QString output = process.readAllStandardError();
-    QStringList lines = output.split(QLatin1Char('\n'));
-
-    double fps = pCore->getCurrentFps();
-    QList<double> timestamps;
-
-    for (const QString &line : lines) {
-        if (line.contains(QStringLiteral("[Parsed_showinfo"))) {
-            int pos = line.indexOf(QStringLiteral("pts_time:"));
-            if (pos > -1) {
-                QString timeStr = line.mid(pos + 9);
-                int endPos = timeStr.indexOf(QLatin1Char(' '));
-                if (endPos > -1) {
-                    timeStr = timeStr.left(endPos);
-                }
-                bool ok;
-                double time = timeStr.toDouble(&ok);
-                if (ok) {
-                    if (minDuration > 0 && !timestamps.isEmpty()) {
-                        double minSecs = minDuration / fps;
-                        if (time - timestamps.last() < minSecs) {
-                            continue;
-                        }
-                    }
-                    timestamps.append(time);
-                }
-            }
-        }
-    }
-
-    // 6. Convert to QVariantList for D-Bus serialization
-    for (double t : timestamps) {
-        result.append(t);
-    }
-
-    return result;
 }
 
 // ── End Scripting API ──────────────────────────────────────────────────────

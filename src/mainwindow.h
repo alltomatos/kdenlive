@@ -385,6 +385,14 @@ public Q_SLOTS:
     Q_SCRIPTABLE int scriptGetProjectDuration();
     Q_SCRIPTABLE QString scriptGetProjectColorSpace();
     Q_SCRIPTABLE bool scriptSetProjectColorSpace(const QString &colorSpace);
+
+    // Project Notes
+    Q_SCRIPTABLE QString scriptGetProjectNotes();
+    Q_SCRIPTABLE bool scriptSetProjectNotes(const QString &text);
+
+    // Project Backups
+    Q_SCRIPTABLE QStringList scriptListBackups();
+    Q_SCRIPTABLE bool scriptRestoreBackup(const QString &backupPath);
     Q_SCRIPTABLE int scriptGetProjectAudioSampleRate();
 
     // Media Pool (Bin)
@@ -449,6 +457,12 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues);
     Q_SCRIPTABLE bool scriptRemoveClipEffect(int clipId, const QString &effectId);
     Q_SCRIPTABLE QString scriptGetClipEffects(int clipId);
+
+    // Track / Master Effects
+    Q_SCRIPTABLE bool scriptAddTrackEffect(int trackId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues);
+    Q_SCRIPTABLE bool scriptRemoveTrackEffect(int trackId, const QString &effectId);
+    Q_SCRIPTABLE bool scriptAddMasterEffect(const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues);
+    Q_SCRIPTABLE bool scriptRemoveMasterEffect(const QString &effectId);
     Q_SCRIPTABLE bool scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue);
     Q_SCRIPTABLE QString scriptGetEffectParam(int clipId, const QString &effectId, const QString &paramName);
     Q_SCRIPTABLE bool scriptSetEffectExpression(int clipId, const QString &effectId, const QString &paramName, const QString &expression, double baseValue);
@@ -475,9 +489,6 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptEnableTimeRemap(int clipId, bool enable);
     Q_SCRIPTABLE QVariantMap scriptGetTimeRemap(int clipId);
     Q_SCRIPTABLE bool scriptSetTimeRemap(int clipId, const QString &timeMap, int pitch, const QString &imageMode);
-
-    // Speed
-    Q_SCRIPTABLE bool scriptSetClipSpeed(int clipId, double speed, bool pitchCompensate);
 
     // Clip Transform Keyframes
     Q_SCRIPTABLE QVariantList scriptGetClipTransformKeyframes(int clipId);
@@ -534,9 +545,14 @@ public Q_SLOTS:
     Q_SCRIPTABLE QStringList scriptGetRenderPresets();
     Q_SCRIPTABLE QVariantList scriptGetRenderJobs();
     Q_SCRIPTABLE bool scriptAbortRenderJob(const QString &outputPath);
+    Q_SCRIPTABLE QString scriptCreateRenderPreset(const QString &name, const QString &groupId, const QString &params, const QString &extension,
+                                                  const QString &vBitrate, const QString &vQuality, const QString &aBitrate, const QString &aQuality);
+    Q_SCRIPTABLE bool scriptDeleteRenderPreset(const QString &name);
 
     // Project Profile
     Q_SCRIPTABLE bool scriptSetProjectProfile(int width, int height, int fpsNum, int fpsDen);
+    Q_SCRIPTABLE QString scriptCreateProjectProfile(const QString &description, int width, int height, int fpsNum, int fpsDen, int sampleAspectNum,
+                                                    int sampleAspectDen, int colorspace, bool progressive);
 
     // Copy/Cut/Paste
     Q_SCRIPTABLE int scriptCopyClips();
@@ -621,9 +637,6 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptUndo(int steps = 1);
     Q_SCRIPTABLE bool scriptRedo(int steps = 1);
     Q_SCRIPTABLE QString scriptUndoStatus();
-
-    // Additional
-    Q_SCRIPTABLE QVariantList scriptDetectScenes(const QString &binClipId, double threshold = 0.4, int minDuration = 0);
 
     // Selection (clip/composition/subtitle selection) -----------
     Q_SCRIPTABLE QVariantList scriptGetSelection();

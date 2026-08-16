@@ -241,12 +241,45 @@ typedef struct JSValue {
 #define JS_VALUE_GET_SHORT_BIG_INT(v) ((v).u.short_big_int)
 #define JS_VALUE_GET_PTR(v) ((v).u.ptr)
 
+#ifdef __cplusplus
+/* MSVC's C++ front end does not support C99 compound literals with
+   designated initializers (used below for plain C compilation). Build the
+   JSValue via small helpers instead; behaviourally identical. */
+static inline JSValue js_mkval_cxx(int64_t tag, int32_t val)
+{
+    JSValue v;
+    v.u.int32 = val;
+    v.tag = tag;
+    return v;
+}
+static inline JSValue js_mkptr_cxx(int64_t tag, void *p)
+{
+    JSValue v;
+    v.u.ptr = p;
+    v.tag = tag;
+    return v;
+}
+static inline JSValue js_nan_cxx()
+{
+    JSValue v;
+    v.u.float64 = JS_FLOAT64_NAN;
+    v.tag = JS_TAG_FLOAT64;
+    return v;
+}
+#define JS_MKVAL(tag, val) js_mkval_cxx(tag, val)
+#define JS_MKPTR(tag, p) js_mkptr_cxx(tag, p)
+#define JS_NAN js_nan_cxx()
+#else
 #define JS_MKVAL(tag, val) (JSValue){ (JSValueUnion){ .int32 = val }, tag }
 #define JS_MKPTR(tag, p) (JSValue){ (JSValueUnion){ .ptr = p }, tag }
+#define JS_NAN                                                                                                                                                 \
+    (JSValue)                                                                                                                                                  \
+    {                                                                                                                                                          \
+        .u.float64 = JS_FLOAT64_NAN, JS_TAG_FLOAT64                                                                                                            \
+    }
+#endif
 
 #define JS_TAG_IS_FLOAT64(tag) ((unsigned)(tag) == JS_TAG_FLOAT64)
-
-#define JS_NAN (JSValue){ .u.float64 = JS_FLOAT64_NAN, JS_TAG_FLOAT64 }
 
 static inline JSValue __JS_NewFloat64(JSContext *ctx, double d)
 {
@@ -701,7 +734,13 @@ static inline JSValue JS_DupValue(JSContext *ctx, JSValueConst v)
         JSRefCountHeader *p = (JSRefCountHeader *)JS_VALUE_GET_PTR(v);
         p->ref_count++;
     }
+#ifdef _MSC_VER
+    /* JSValueConst == JSValue on this build (no CONFIG_CHECK_JSVALUE); MSVC
+       rejects a C-style cast between identical aggregate/struct types. */
+    return v;
+#else
     return (JSValue)v;
+#endif
 }
 
 static inline JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
@@ -710,7 +749,11 @@ static inline JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
         JSRefCountHeader *p = (JSRefCountHeader *)JS_VALUE_GET_PTR(v);
         p->ref_count++;
     }
+#ifdef _MSC_VER
+    return v;
+#else
     return (JSValue)v;
+#endif
 }
 
 JS_BOOL JS_StrictEq(JSContext *ctx, JSValueConst op1, JSValueConst op2);
@@ -1100,9 +1143,33 @@ typedef struct JSCFunctionListEntry {
 #define JS_DEF_PROP_ATOM     10
 #define JS_DEF_PROP_BOOL     11
 
-/* Note: c++ does not like nested designators */
-#define JS_CFUNC_DEF(name, length, func1) { name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, 0, .u = { .func = { length, JS_CFUNC_generic, { .generic = func1 } } } }
-#define JS_CFUNC_MAGIC_DEF(name, length, func1, magic) { name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, magic, .u = { .func = { length, JS_CFUNC_generic_magic, { .generic_magic = func1 } } } }
+/* Note: c++ does not like nested designators. .func/.generic are the first
+   members of their respective unions, so a fully positional nested
+   initializer reaches the same fields and works identically in C and C++. */
+#define JS_CFUNC_DEF(name, length, func1)                                                                                                                      \
+    {                                                                                                                                                          \
+        name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, 0,                                                                                        \
+        {                                                                                                                                                      \
+            {                                                                                                                                                  \
+                length, JS_CFUNC_generic,                                                                                                                      \
+                {                                                                                                                                              \
+                    func1                                                                                                                                      \
+                }                                                                                                                                              \
+            }                                                                                                                                                  \
+        }                                                                                                                                                      \
+    }
+#define JS_CFUNC_MAGIC_DEF(name, length, func1, magic)                                                                                                         \
+    {                                                                                                                                                          \
+        name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, magic,                                                                                    \
+        {                                                                                                                                                      \
+            {                                                                                                                                                  \
+                length, JS_CFUNC_generic_magic,                                                                                                                \
+                {                                                                                                                                              \
+                    func1                                                                                                                                      \
+                }                                                                                                                                              \
+            }                                                                                                                                                  \
+        }                                                                                                                                                      \
+    }
 #define JS_CFUNC_SPECIAL_DEF(name, length, cproto, func1) { name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, 0, .u = { .func = { length, JS_CFUNC_ ## cproto, { .cproto = func1 } } } }
 #define JS_ITERATOR_NEXT_DEF(name, length, func1, magic) { name, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE, JS_DEF_CFUNC, magic, .u = { .func = { length, JS_CFUNC_iterator_next, { .iterator_next = func1 } } } }
 #define JS_CGETSET_DEF(name, fgetter, fsetter) { name, JS_PROP_CONFIGURABLE, JS_DEF_CGETSET, 0, .u = { .getset = { .get = { .getter = fgetter }, .set = { .setter = fsetter } } } }

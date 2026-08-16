@@ -29,11 +29,41 @@
 #include <string.h>
 #include <inttypes.h>
 
+#if defined(_MSC_VER)
+/* MSVC has neither __builtin_expect nor GCC-style __attribute__ annotations. */
+#define __attribute__(x)
+#include <malloc.h>
+#define alloca _alloca
+#define likely(x) (x)
+#define unlikely(x) (x)
+#define force_inline __forceinline
+#define no_inline __declspec(noinline)
+#define __maybe_unused
+
+/* MSVC has no <sys/time.h>/gettimeofday(); shim what quickjs.c needs.
+   winsock2.h already provides struct timeval. */
+#include <winsock2.h>
+static inline int gettimeofday(struct timeval *tv, void *tz)
+{
+    (void)tz;
+    FILETIME ft;
+    ULARGE_INTEGER t;
+    GetSystemTimeAsFileTime(&ft);
+    t.LowPart = ft.dwLowDateTime;
+    t.HighPart = ft.dwHighDateTime;
+    /* FILETIME epoch (1601) -> Unix epoch (1970), in 100ns units */
+    uint64_t usec = (t.QuadPart - 116444736000000000ULL) / 10;
+    tv->tv_sec = (long)(usec / 1000000);
+    tv->tv_usec = (long)(usec % 1000000);
+    return 0;
+}
+#else
 #define likely(x)       __builtin_expect(!!(x), 1)
 #define unlikely(x)     __builtin_expect(!!(x), 0)
 #define force_inline inline __attribute__((always_inline))
 #define no_inline __attribute__((noinline))
 #define __maybe_unused __attribute__((unused))
+#endif
 
 #define xglue(x, y) x ## y
 #define glue(x, y) xglue(x, y)
@@ -125,6 +155,41 @@ static inline int64_t min_int64(int64_t a, int64_t b)
         return b;
 }
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+
+/* WARNING: undefined if a = 0 */
+static inline int clz32(unsigned int a)
+{
+    unsigned long idx;
+    _BitScanReverse(&idx, a);
+    return 31 - (int)idx;
+}
+
+/* WARNING: undefined if a = 0 */
+static inline int clz64(uint64_t a)
+{
+    unsigned long idx;
+    _BitScanReverse64(&idx, a);
+    return 63 - (int)idx;
+}
+
+/* WARNING: undefined if a = 0 */
+static inline int ctz32(unsigned int a)
+{
+    unsigned long idx;
+    _BitScanForward(&idx, a);
+    return (int)idx;
+}
+
+/* WARNING: undefined if a = 0 */
+static inline int ctz64(uint64_t a)
+{
+    unsigned long idx;
+    _BitScanForward64(&idx, a);
+    return (int)idx;
+}
+#else
 /* WARNING: undefined if a = 0 */
 static inline int clz32(unsigned int a)
 {
@@ -148,6 +213,7 @@ static inline int ctz64(uint64_t a)
 {
     return __builtin_ctzll(a);
 }
+#endif
 
 struct __attribute__((packed)) packed_u64 {
     uint64_t v;
