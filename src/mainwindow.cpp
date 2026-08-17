@@ -3753,7 +3753,7 @@ bool MainWindow::scriptRemoveMix(int clipId)
     auto timeline = getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
 
-    return timeline->model()->requestItemDeletion(clipId, true);
+    return timeline->model()->removeMix(clipId);
 }
 
 QVariantList MainWindow::scriptGetAvailableTransitions()
